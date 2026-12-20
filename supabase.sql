@@ -73,6 +73,11 @@ create policy "threads insert" on public.threads for insert to anon, authenticat
 create policy "posts read"     on public.posts   for select to anon, authenticated using (true);
 create policy "posts insert"   on public.posts   for insert to anon, authenticated with check (true);
 
+-- 匿名ユーザー（anon）にテーブルを読む・追加する権限を付ける
+grant usage on schema public to anon, authenticated;
+grant select, insert on public.threads to anon, authenticated;
+grant select, insert on public.posts to anon, authenticated;
+
 -- リアルタイム更新を有効化
 do $$
 begin
