@@ -28,7 +28,7 @@ h1{font:400 clamp(32px,6vw,50px)/1.05 "Dela Gothic One",sans-serif;margin:0}
 h1 span{color:var(--acc)}
 .sub{margin:8px 0 0;color:#c9cff0;font-size:15px}
 </style>
-<header><div class="wrap"><a href="#"><h1>みんなの<span>掲示板</span></h1></a><p class="sub">スレッドを立てて、なんでも話そう。書き込みはこのブラウザの中に保存されます（他の人とは共有されません）。</p></div></header>
+<header><div class="wrap"><a href="#"><h1>みんなの<span>掲示板</span></h1></a><p class="sub">スレッドを立てて、なんでも話そう。書き込みはこのページを見る全員に公開されます。</p></div></header>
 
 <style>
 main{padding:24px 0 60px}
@@ -85,28 +85,30 @@ main{padding:24px 0 60px}
   </section>
 </main>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
 <script>
 {
 const $=id=>document.getElementById(id);
 const fmt=t=>{if(!t)return'';const d=new Date(t),p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}/${p(d.getMonth()+1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`};
-const rid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
-let db=null,user=null,me=null,owner=false,threads=[],unsubList=null,unsubPosts=null,curT=null,curPosts=[];
+const cfg=window.BBS_CONFIG||{};
+let sb=null,threads=[],curT=null,curPosts=[],postChan=null;
 
 try{const n=localStorage.getItem('bbs-name');if(n){$('nName').value=n;$('rName').value=n}}catch(e){}
 const saveName=n=>{try{localStorage.setItem('bbs-name',n)}catch(e){}};
+const nameOf=p=>(p.name||'').trim()||'名無しさん';
+const isUuid=s=>/^[0-9a-f-]{36}$/.test(s);
 
-function nameOf(p){return (p.name||'').trim()||'名無しさん'}
+function setMsg(el,text,err){el.hidden=!text;el.textContent=text||'';el.className='msg'+(err?' err':'')}
 
 function renderList(){
-  const ul=$('list');
-  $('listMsg').hidden=threads.length>0;
-  if(!threads.length){$('listMsg').textContent=db?'まだスレッドがありません。最初のスレッドを立ててみよう。':$('listMsg').textContent}
-  ul.replaceChildren(...threads.map(t=>{
+  if(sb)setMsg($('listMsg'),threads.length?'':'まだスレッドがありません。最初のスレッドを立ててみよう。');
+  $('list').replaceChildren(...threads.map(t=>{
     const li=document.createElement('li'),a=document.createElement('a');
     a.href='#t-'+t.id;
     const tt=document.createElement('span');tt.className='tt';tt.textContent=t.title||'(無題)';
-    const c=document.createElement('span');c.className='cnt';c.textContent=(t.count||1)+' 件';
-    const m=document.createElement('span');m.className='meta';m.textContent='最終書き込み '+fmt(t.lastAt);
+    const c=document.createElement('span');c.className='cnt';c.textContent=(t.post_count||0)+' 件';
+    const m=document.createElement('span');m.className='meta';m.textContent='最終書き込み '+fmt(t.last_at);
     a.append(tt,c,m);li.append(a);return li;
   }));
 }
@@ -121,134 +123,86 @@ function bodyNode(text){
 }
 
 function renderPosts(){
-  const box=$('posts');
-  $('postMsg').hidden=curPosts.length>0;
-  box.replaceChildren(...curPosts.map((p,i)=>{
+  $('posts').replaceChildren(...curPosts.map((p,i)=>{
     const d=document.createElement('article');d.className='post';d.id='p'+(i+1);
     const h=document.createElement('div');h.className='ph';
     const no=document.createElement('span');no.className='no';no.textContent=(i+1)+':';
     const nm=document.createElement('span');nm.className='nm';nm.textContent=nameOf(p);
-    const tm=document.createElement('span');tm.className='tm';tm.textContent=fmt(p.at);
-    h.append(no,nm,tm);
-    if(db&&(owner||(me&&p.by===me))){
-      const del=document.createElement('button');del.className='del';del.type='button';del.textContent='削除';
-      del.onclick=()=>removePost(p,i,del);h.append(del);
-    }
-    d.append(h,bodyNode(p.body));return d;
+    const tm=document.createElement('span');tm.className='tm';tm.textContent=fmt(p.created_at);
+    h.append(no,nm,tm);d.append(h,bodyNode(p.body));return d;
   }));
 }
 
-async function removePost(p,i,btn){
-  if(btn.dataset.sure!=='1'){btn.dataset.sure='1';btn.textContent='本当に削除？';setTimeout(()=>{btn.dataset.sure='';btn.textContent='削除'},4000);return}
-  btn.disabled=true;
-  try{
-    if(i===0){
-      for(const q of curPosts)await db.doc(`threads/${curT}/posts/${q.id}`).delete();
-      await db.doc('threads/'+curT).delete();location.hash='';
-    }else{
-      await db.doc(`threads/${curT}/posts/${p.id}`).delete();
-      const t=threads.find(x=>x.id===curT);
-      await db.doc('threads/'+curT).update({count:Math.max(1,(t?.count||curPosts.length)-1)});
-    }
-  }catch(e){btn.disabled=false;btn.textContent='削除できませんでした'}
+async function loadThreads(){
+  const {data,error}=await sb.from('threads').select('*').order('last_at',{ascending:false}).limit(200);
+  if(error){setMsg($('listMsg'),'スレッドを読み込めませんでした：'+error.message,true);return}
+  threads=data;renderList();
+  if(curT){const t=threads.find(x=>x.id===curT);if(t)$('ttl').textContent=t.title}
 }
 
-function route(){
-  const m=location.hash.match(/^#t-([a-z0-9]+)$/);
-  if(unsubPosts){unsubPosts();unsubPosts=null}
+async function loadPosts(tid){
+  const {data,error}=await sb.from('posts').select('*').eq('thread_id',tid).order('created_at',{ascending:true});
+  if(tid!==curT)return;
+  if(error){setMsg($('postMsg'),'書き込みを読み込めませんでした：'+error.message,true);return}
+  curPosts=data;setMsg($('postMsg'),curPosts.length?'':'まだ書き込みがありません。');renderPosts();
+}
+
+async function route(){
+  const m=location.hash.match(/^#t-([0-9a-f-]{36})$/);
+  if(postChan){sb.removeChannel(postChan);postChan=null}
   if(!m){curT=null;$('home').hidden=false;$('thread').hidden=true;return}
   curT=m[1];curPosts=[];$('home').hidden=true;$('thread').hidden=false;
   const t=threads.find(x=>x.id===curT);$('ttl').textContent=t?.title||'';
-  $('posts').replaceChildren();$('postMsg').hidden=false;$('postMsg').className='msg';$('postMsg').textContent='読み込み中…';
-  window.scrollTo(0,0);
-  if(!db)return;
-  const tid=curT,timer=setTimeout(()=>{if(tid===curT&&!curPosts.length){$('postMsg').textContent='読み込みに時間がかかっています…'}},10000);
-  unsubPosts=db.collection(`threads/${tid}/posts`).orderBy('at','asc').onSnapshot(s=>{
-    clearTimeout(timer);if(tid!==curT)return;
-    curPosts=s.docs.map(d=>({id:d.id,...d.data()}));
-    if(!curPosts.length&&!s.metadata?.fromCache){$('postMsg').textContent='このスレッドは見つかりませんでした。'}
-    renderPosts();
-  },e=>{clearTimeout(timer);$('postMsg').className='msg err';$('postMsg').textContent='書き込みを読み込めませんでした。'});
+  $('posts').replaceChildren();setMsg($('postMsg'),'読み込み中…');window.scrollTo(0,0);
+  if(!sb)return;
+  if(!t){const {data}=await sb.from('threads').select('*').eq('id',curT).maybeSingle();if(data)$('ttl').textContent=data.title;else{setMsg($('postMsg'),'このスレッドは見つかりませんでした。');return}}
+  const tid=curT;
+  postChan=sb.channel('posts-'+tid).on('postgres_changes',{event:'INSERT',schema:'public',table:'posts',filter:'thread_id=eq.'+tid},pl=>{
+    if(tid!==curT||curPosts.some(p=>p.id===pl.new.id))return;
+    curPosts.push(pl.new);setMsg($('postMsg'),'');renderPosts();
+  }).subscribe();
+  loadPosts(tid);
 }
 addEventListener('hashchange',route);
 
+function flash(form,t){const p=document.createElement('p');p.className='note err';p.textContent=t;form.append(p);setTimeout(()=>p.remove(),6000)}
+
 $('newForm').addEventListener('submit',async e=>{
-  e.preventDefault();if(!db)return;
+  e.preventDefault();if(!sb)return;
   const title=$('nTitle').value.trim(),body=$('nBody').value.trim(),name=$('nName').value.trim();
   if(!title||!body)return;
   const btn=$('nGo');btn.disabled=true;
-  const id=rid(),pid=rid(),at=Date.now();
-  try{
-    await db.doc('threads/'+id).set({title,by:me||'',at,lastAt:at,count:1});
-    await db.doc(`threads/${id}/posts/${pid}`).set({body,name,by:me||'',at});
-    saveName(name);$('rName').value=name;
-    $('nTitle').value='';$('nBody').value='';location.hash='t-'+id;
-  }catch(err){alertBox('スレッドを立てられませんでした。閲覧のみの権限かもしれません。')}
+  const {data:t,error}=await sb.from('threads').insert({title}).select().single();
+  if(error){flash($('newForm'),'スレッドを立てられませんでした：'+error.message);btn.disabled=false;return}
+  const {error:e2}=await sb.from('posts').insert({thread_id:t.id,body,name});
   btn.disabled=false;
+  if(e2){flash($('newForm'),'最初の書き込みに失敗しました：'+e2.message);return}
+  saveName(name);$('rName').value=name;$('nTitle').value='';$('nBody').value='';
+  threads.unshift({...t,post_count:1});location.hash='t-'+t.id;
 });
 
 $('repForm').addEventListener('submit',async e=>{
-  e.preventDefault();if(!db||!curT)return;
+  e.preventDefault();if(!sb||!curT)return;
   const body=$('rBody').value.trim(),name=$('rName').value.trim();if(!body)return;
-  const btn=$('rGo');btn.disabled=true;const at=Date.now(),tid=curT,before=curPosts.length;
-  try{
-    await db.doc(`threads/${tid}/posts/${rid()}`).set({body,name,by:me||'',at});
-    await db.doc('threads/'+tid).update({lastAt:at,count:Math.max(before+1,curPosts.length)});
-    saveName(name);$('nName').value=name;$('rBody').value='';
-    setTimeout(()=>{const l=$('posts').lastElementChild;l&&l.scrollIntoView({behavior:'smooth',block:'center'})},200);
-  }catch(err){alertBox('書き込めませんでした。閲覧のみの権限かもしれません。')}
+  const btn=$('rGo');btn.disabled=true;
+  const {data,error}=await sb.from('posts').insert({thread_id:curT,body,name}).select().single();
   btn.disabled=false;
+  if(error){flash($('repForm'),'書き込めませんでした：'+error.message);return}
+  saveName(name);$('nName').value=name;$('rBody').value='';
+  if(!curPosts.some(p=>p.id===data.id)){curPosts.push(data);setMsg($('postMsg'),'');renderPosts()}
+  setTimeout(()=>{const l=$('posts').lastElementChild;l&&l.scrollIntoView({behavior:'smooth',block:'center'})},100);
 });
 
-function alertBox(t){
-  const p=document.createElement('p');p.className='note err';p.textContent=t;
-  const f=$('home').hidden?$('repForm'):$('newForm');f.append(p);setTimeout(()=>p.remove(),6000);
-}
-
-
-function localDB(){
-  const KEY='bbs-data',subs=new Set();
-  const load=()=>{try{return JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){return{}}};
-  let data=load();
-  const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(data))}catch(e){}subs.forEach(f=>f())};
-  addEventListener('storage',e=>{if(e.key===KEY){data=load();subs.forEach(f=>f())}});
-  const query=(path,ord,lim)=>({
-    orderBy:(f,dir='asc')=>query(path,[f,dir],lim),
-    limit:n=>query(path,ord,n),
-    onSnapshot(cb){
-      const run=()=>{
-        let docs=Object.keys(data).filter(k=>k.startsWith(path+'/')&&!k.slice(path.length+1).includes('/')).map(k=>({id:k.slice(path.length+1),v:data[k]}));
-        if(ord)docs.sort((a,b)=>((a.v[ord[0]]||0)-(b.v[ord[0]]||0))*(ord[1]==='desc'?-1:1));
-        if(lim)docs=docs.slice(0,lim);
-        cb({docs:docs.map(d=>({id:d.id,data:()=>d.v})),metadata:{fromCache:false}});
-      };
-      subs.add(run);setTimeout(run,0);return()=>subs.delete(run);
-    }
-  });
-  return{
-    collection:path=>query(path),
-    doc:path=>({
-      async set(v){data[path]={...v};save()},
-      async update(v){if(!data[path])throw new Error('missing');data[path]={...data[path],...v};save()},
-      async delete(){delete data[path];save()}
-    })
-  };
-}
 renderList();route();
 
-(async()=>{
-  const timer=0;
-  db=localDB();
-  try{me=localStorage.getItem('bbs-me')||rid();localStorage.setItem('bbs-me',me)}catch(e){me=rid()}
-  owner=true;
-  unsubList=db.collection('threads').orderBy('lastAt','desc').limit(200).onSnapshot(s=>{
-    clearTimeout(timer);
-    threads=s.docs.map(d=>({id:d.id,...d.data()}));
-    renderList();
-    if(curT){const t=threads.find(x=>x.id===curT);if(t)$('ttl').textContent=t.title}
-  },e=>{clearTimeout(timer);$('listMsg').className='msg err';$('listMsg').textContent='スレッドを読み込めませんでした。'});
-  route();
-})();
+if(!cfg.url||!cfg.anonKey||!window.supabase){
+  setMsg($('listMsg'),window.supabase?'config.js に Supabase の URL と anon キーを設定してください。':'Supabase のライブラリを読み込めませんでした。',true);
+  $('nGo').disabled=true;$('rGo').disabled=true;
+}else{
+  sb=window.supabase.createClient(cfg.url,cfg.anonKey);
+  sb.channel('threads').on('postgres_changes',{event:'*',schema:'public',table:'threads'},()=>loadThreads()).subscribe();
+  loadThreads().then(route);
+}
 }
 </script>
 
